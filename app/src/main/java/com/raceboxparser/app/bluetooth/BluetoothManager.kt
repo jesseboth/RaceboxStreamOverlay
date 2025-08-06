@@ -30,6 +30,9 @@ class BluetoothManager(private val context: Context) {
         
         // Buffer size for reading data
         private const val BUFFER_SIZE = 1024
+        
+        // Demo mode update interval (ms)
+        private const val DEMO_UPDATE_INTERVAL = 500L
     }
     
     // Bluetooth adapter
@@ -49,6 +52,9 @@ class BluetoothManager(private val context: Context) {
     
     // Flag to control the reading loop
     private var isReading = false
+    
+    // Flag to control the demo mode
+    private var isDemoMode = false
     
     /**
      * Check if Bluetooth is available and enabled
@@ -175,5 +181,63 @@ class BluetoothManager(private val context: Context) {
             gForceY = (-1f + (Math.random() * 2).toFloat()),
             gForceZ = (0.8f + (Math.random() * 0.4).toFloat())
         )
+    }
+    
+    /**
+     * Check if a device is currently connected
+     */
+    fun isDeviceConnected(): Boolean {
+        return socket != null && _connectionStatus.value == ConnectionStatus.CONNECTED
+    }
+    
+    /**
+     * Generate dummy data for demo mode
+     */
+    private fun generateDummyData(): RaceboxData {
+        return RaceboxData(
+            speed = 80f + (Math.random() * 20).toFloat(),
+            gForceX = (-1f + (Math.random() * 2).toFloat()),
+            gForceY = (-1f + (Math.random() * 2).toFloat()),
+            gForceZ = (0.8f + (Math.random() * 0.4).toFloat()),
+            timestamp = System.currentTimeMillis()
+        )
+    }
+    
+    /**
+     * Start demo mode to generate dummy data
+     */
+    suspend fun startDemoMode() = withContext(Dispatchers.IO) {
+        if (isDemoMode) return@withContext
+        
+        isDemoMode = true
+        Log.i(TAG, "Starting demo mode")
+        
+        while (isDemoMode) {
+            // Generate and emit dummy data
+            _raceboxData.value = generateDummyData()
+            
+            // Wait for the next update
+            try {
+                kotlinx.coroutines.delay(DEMO_UPDATE_INTERVAL)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in demo mode: ${e.message}")
+                break
+            }
+        }
+    }
+    
+    /**
+     * Stop demo mode
+     */
+    fun stopDemoMode() {
+        isDemoMode = false
+        Log.i(TAG, "Stopping demo mode")
+    }
+    
+    /**
+     * Check if demo mode is active
+     */
+    fun isDemoModeActive(): Boolean {
+        return isDemoMode
     }
 }

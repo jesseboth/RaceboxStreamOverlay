@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -148,22 +149,50 @@ class MainActivity : AppCompatActivity() {
      * Set up button click listeners
      */
     private fun setupClickListeners() {
-        // Scan button
-        scanButton.setOnClickListener {
-            if (checkPermissions()) {
-                scanForDevices()
-            } else {
-                requestPermissions()
+        try {
+            // Scan button
+            scanButton.setOnClickListener {
+                try {
+                    if (checkPermissions()) {
+                        scanForDevices()
+                    } else {
+                        requestPermissions()
+                    }
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Error in scan button click: ${e.message}")
+                    e.printStackTrace()
+                }
             }
-        }
-        
-        // Service button
-        serviceButton.setOnClickListener {
-            if (raceboxService?.serviceStatus?.value?.isRunning == true) {
-                stopService()
-            } else {
-                startService()
+            
+            // Service button
+            serviceButton.setOnClickListener {
+                try {
+                    val isRunning = try {
+                        raceboxService?.serviceStatus?.value?.isRunning == true
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error checking service status: ${e.message}")
+                        e.printStackTrace()
+                        false
+                    }
+                    
+                    if (isRunning) {
+                        stopService()
+                    } else {
+                        startService()
+                    }
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Error in service button click: ${e.message}")
+                    e.printStackTrace()
+                    Toast.makeText(
+                        this,
+                        "Error toggling service: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error setting up click listeners: ${e.message}")
+            e.printStackTrace()
         }
     }
     
@@ -172,25 +201,65 @@ class MainActivity : AppCompatActivity() {
      */
     private fun observeServiceStatus() {
         lifecycleScope.launch {
-            raceboxService?.serviceStatus?.collectLatest { status ->
-                // Update status text
-                val statusText = when (status.connectionStatus) {
-                    ConnectionStatus.CONNECTED -> getString(R.string.status_connected)
-                    ConnectionStatus.CONNECTING -> getString(R.string.status_connecting)
-                    ConnectionStatus.DISCONNECTED -> getString(R.string.status_disconnected)
-                    ConnectionStatus.ERROR -> getString(R.string.status_error, status.errorMessage ?: "Unknown error")
+            try {
+                raceboxService?.serviceStatus?.collectLatest { status ->
+                    try {
+                        // Check if demo mode is active
+                        val isDemoMode = try {
+                            raceboxService?.bluetoothManager?.isDemoModeActive() == true
+                        } catch (e: Exception) {
+                            Log.e("MainActivity", "Error checking demo mode: ${e.message}")
+                            e.printStackTrace()
+                            false
+                        }
+                        
+                        // Update status text
+                        val statusText = when {
+                            isDemoMode -> getString(R.string.status_demo_mode)
+                            status.connectionStatus == ConnectionStatus.CONNECTED -> getString(R.string.status_connected)
+                            status.connectionStatus == ConnectionStatus.CONNECTING -> getString(R.string.status_connecting)
+                            status.connectionStatus == ConnectionStatus.DISCONNECTED -> getString(R.string.status_disconnected)
+                            else -> getString(R.string.status_error, status.errorMessage ?: "Unknown error")
+                        }
+                        statusTextView.text = statusText
+                        
+                        // Update server URL
+                        if (status.isRunning && status.errorMessage?.startsWith("Server URL:") == true) {
+                            // Show the full server URL from the error message
+                            serverUrlTextView.text = status.errorMessage
+                        } else {
+                            // Show the default server URL
+                            serverUrlTextView.text = getString(R.string.server_url, status.serverPort)
+                        }
+                        
+                        // Update service button
+                        serviceButton.text = if (status.isRunning) {
+                            getString(R.string.stop_service)
+                        } else {
+                            getString(R.string.start_service)
+                        }
+                        
+                        // Show toast message when in demo mode
+                        if (isDemoMode && status.isRunning) {
+                            try {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Running in demo mode - no device connected",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } catch (e: Exception) {
+                                Log.e("MainActivity", "Error showing toast: ${e.message}")
+                                e.printStackTrace()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error processing service status: ${e.message}")
+                        e.printStackTrace()
+                    }
                 }
-                statusTextView.text = statusText
-                
-                // Update server URL
-                serverUrlTextView.text = getString(R.string.server_url, status.serverPort)
-                
-                // Update service button
-                serviceButton.text = if (status.isRunning) {
-                    getString(R.string.stop_service)
-                } else {
-                    getString(R.string.start_service)
-                }
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Error collecting service status: ${e.message}")
+                e.printStackTrace()
             }
         }
     }
@@ -200,14 +269,24 @@ class MainActivity : AppCompatActivity() {
      */
     private fun observeRaceboxData() {
         lifecycleScope.launch {
-            raceboxService?.raceboxData?.collectLatest { data ->
-                // Update speed
-                speedTextView.text = getString(R.string.current_speed, data.speed)
-                
-                // Update G-force
-                gforceXTextView.text = getString(R.string.current_gforce_x, data.gForceX)
-                gforceYTextView.text = getString(R.string.current_gforce_y, data.gForceY)
-                gforceZTextView.text = getString(R.string.current_gforce_z, data.gForceZ)
+            try {
+                raceboxService?.raceboxData?.collectLatest { data ->
+                    try {
+                        // Update speed
+                        speedTextView.text = getString(R.string.current_speed, data.speed)
+                        
+                        // Update G-force
+                        gforceXTextView.text = getString(R.string.current_gforce_x, data.gForceX)
+                        gforceYTextView.text = getString(R.string.current_gforce_y, data.gForceY)
+                        gforceZTextView.text = getString(R.string.current_gforce_z, data.gForceZ)
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error updating UI with Racebox data: ${e.message}")
+                        e.printStackTrace()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Error collecting Racebox data: ${e.message}")
+                e.printStackTrace()
             }
         }
     }
@@ -240,16 +319,33 @@ class MainActivity : AppCompatActivity() {
      * Start the service
      */
     private fun startService() {
-        val intent = Intent(this, RaceboxService::class.java)
-        ContextCompat.startForegroundService(this, intent)
+        try {
+            val intent = Intent(this, RaceboxService::class.java)
+            ContextCompat.startForegroundService(this, intent)
+            Log.i("MainActivity", "Service start requested")
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error starting service: ${e.message}")
+            e.printStackTrace()
+            Toast.makeText(
+                this,
+                "Error starting service: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
     
     /**
      * Stop the service
      */
     private fun stopService() {
-        val intent = Intent(this, RaceboxService::class.java)
-        stopService(intent)
+        try {
+            val intent = Intent(this, RaceboxService::class.java)
+            stopService(intent)
+            Log.i("MainActivity", "Service stop requested")
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error stopping service: ${e.message}")
+            e.printStackTrace()
+        }
     }
     
     /**

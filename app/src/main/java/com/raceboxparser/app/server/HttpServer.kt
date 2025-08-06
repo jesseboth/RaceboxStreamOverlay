@@ -10,7 +10,11 @@ import java.io.IOException
 /**
  * HTTP server for serving Racebox data to web clients
  */
-class HttpServer(private val port: Int, private val raceboxDataFlow: StateFlow<RaceboxData>) : NanoHTTPD(port) {
+class HttpServer(
+    private val port: Int, 
+    private val raceboxDataFlow: StateFlow<RaceboxData>,
+    private val isDemoMode: Boolean = false
+) : NanoHTTPD(port) {
     
     companion object {
         private const val TAG = "HttpServer"
@@ -47,7 +51,6 @@ class HttpServer(private val port: Int, private val raceboxDataFlow: StateFlow<R
             uri.equals("/api/gforce", ignoreCase = true) -> serveGForce()
             uri.equals("/", ignoreCase = true) -> serveIndex()
             uri.equals("/index.html", ignoreCase = true) -> serveIndex()
-            uri.equals("/gforce-wheel.js", ignoreCase = true) -> serveGForceWheel()
             else -> serveNotFound()
         }
     }
@@ -89,533 +92,200 @@ class HttpServer(private val port: Int, private val raceboxDataFlow: StateFlow<R
             <head>
                 <meta charset="UTF-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <title>Autocross Speed & G-Force Overlay</title>
-
+                <title>Racebox Data Overlay</title>
                 <style>
-                    * {
+                    body {
+                        font-family: Arial, sans-serif;
+                        background-color: transparent;
+                        color: white;
                         margin: 0;
                         padding: 0;
-                        box-sizing: border-box;
                     }
-
-                    body {
-                        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                        height: 100vh;
-                        overflow: hidden;
-                        background: transparent;
-                        color: white;
-                    }
-
-                    .data-display {
+                    
+                    .overlay {
                         position: fixed;
                         bottom: 20px;
                         right: 20px;
-                        background: rgba(14, 14, 14, 0.9);
-                        color: white;
-                        padding: 19px 24px;
-                        border-radius: 8px;
-                        border: 3px solid #007BFF;
-                        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+                        background-color: rgba(0, 0, 0, 0.8);
+                        border: 2px solid #007BFF;
+                        border-radius: 10px;
+                        padding: 15px;
                         display: flex;
-                        align-items: center;
-                        gap: 24px;
-                        min-width: 300px;
-                        transition: background-color 0.3s ease;
+                        gap: 20px;
                     }
-
-                    .status-dot {
-                        position: absolute;
-                        top: 8px;
-                        right: 8px;
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 50%;
-                        background: #dc3545;
-                        /* border: 2px solid rgba(255, 255, 255, 0.8); */
-                        box-shadow: 0 0 8px rgba(220, 53, 69, 0.6);
-                        transition: all 0.3s ease;
-                    }
-
-                    .status-dot.good {
-                        background: #28a745;
-                        box-shadow: 0 0 8px rgba(40, 167, 69, 0.6);
-                    }
-
-                    .status-dot.high-latency {
-                        background: #ffc107;
-                        box-shadow: 0 0 8px rgba(255, 193, 7, 0.6);
-                    }
-
-                    .status-dot.offline {
-                        background: #dc3545;
-                        box-shadow: 0 0 8px rgba(220, 53, 69, 0.6);
-                    }
-
+                    
                     .speed-section {
                         text-align: center;
-                        display: flex;
-                        flex-direction: column;
-                        align-items: center;
-                        min-width: 72px;
                     }
-
+                    
                     .speed-value {
-                        font-size: 43px;
+                        font-size: 36px;
                         font-weight: bold;
-                        width: 72px;
                     }
-
-                    .speed-label {
-                        font-size: 17px;
-                        font-weight: normal;
-                        color: #aaaaaa;
-                        margin-top: 5px;
+                    
+                    .speed-unit {
+                        font-size: 14px;
+                        color: #aaa;
                     }
-
-                    .g-force-section {
-                        display: flex;
-                        flex-direction: column;
-                        align-items: center;
-                    }
-
-                    .g-force-title {
-                        font-size: 12px;
-                        opacity: 0.8;
-                        margin-bottom: 12px;
-                        text-align: center;
-                    }
-
-                    .g-force-circle {
+                    
+                    .gforce-section {
                         position: relative;
-                        width: 144px;
-                        height: 144px;
-                        border: 2px solid rgba(255, 255, 255, 0.2);
+                        width: 120px;
+                        height: 120px;
+                        border: 1px solid rgba(255, 255, 255, 0.3);
                         border-radius: 50%;
-                        margin-bottom: 10px;
-                        background: rgba(255, 255, 255, 0.05);
                     }
-
-                    .g-force-dot {
+                    
+                    .gforce-dot {
                         position: absolute;
-                        width: 12px;
-                        height: 12px;
-                        background: #22c55e;
+                        width: 10px;
+                        height: 10px;
+                        background-color: #22c55e;
                         border: 2px solid white;
                         border-radius: 50%;
                         transform: translate(-50%, -50%);
-                        transition: all 0.1s ease;
-                        box-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
                         left: 50%;
                         top: 50%;
                     }
-
-                    .g-force-dot.high {
-                        background: #f59e0b;
-                        box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
-                    }
-
-                    .g-force-dot.extreme {
-                        background: #ef4444;
-                        box-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
-                    }
-
-                    .g-force-crosshairs {
+                    
+                    .gforce-crosshair {
                         position: absolute;
-                        top: 50%;
-                        left: 50%;
-                        transform: translate(-50%, -50%);
+                        top: 0;
+                        left: 0;
                         width: 100%;
                         height: 100%;
                         pointer-events: none;
                     }
-
-                    .g-force-crosshairs::before,
-                    .g-force-crosshairs::after {
+                    
+                    .gforce-crosshair::before,
+                    .gforce-crosshair::after {
                         content: '';
                         position: absolute;
-                        background: rgba(255, 255, 255, 0.3);
+                        background-color: rgba(255, 255, 255, 0.3);
                     }
-
-                    .g-force-crosshairs::before {
+                    
+                    .gforce-crosshair::before {
                         top: 50%;
                         left: 0;
                         width: 100%;
                         height: 1px;
-                        transform: translateY(-50%);
                     }
-
-                    .g-force-crosshairs::after {
+                    
+                    .gforce-crosshair::after {
                         left: 50%;
                         top: 0;
                         width: 1px;
                         height: 100%;
-                        transform: translateX(-50%);
                     }
-
-                    .g-force-labels {
-                        display: flex;
-                        justify-content: space-between;
-                        width: 144px;
-                        font-size: 12px;
-                        color: #aaaaaa;
-                        margin-top: 5px;
+                    
+                    .status {
+                        position: absolute;
+                        top: 5px;
+                        right: 5px;
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 50%;
+                        background-color: #dc3545;
                     }
-
-                    .g-force-max {
-                        font-size: 12px;
-                        color: #aaaaaa;
-                        text-align: center;
-                        margin-top: 5px;
-                    }
-
-                    /* Dynamic layout modes */
-                    .data-display.speed-only {
-                        min-width: 150px;
-                        justify-content: center;
-                    }
-
-                    .data-display.speed-only .speed-value {
-                        font-size: 60px;
-                        width: auto;
-                    }
-
-                    .data-display.speed-only .speed-label {
-                        font-size: 20px;
-                    }
-
-                    .data-display.gforce-only {
-                        min-width: 200px;
-                        justify-content: center;
-                    }
-
-                    .data-display.minimal {
-                        min-width: 50px;
-                        height: 20px;
-                        padding: 10px;
-                        opacity: 0.3;
-                    }
-
-                    .data-display.minimal::after {
-                        content: 'Server';
-                        font-size: 12px;
-                        color: #28a745;
-                    }
-
-                    /* Mobile optimizations */
-                    @media (max-width: 768px) {
-                        .data-display {
-                            bottom: 10px;
-                            right: 10px;
-                            padding: 12px 16px;
-                            gap: 15px;
-                        }
-
-                        .speed-value {
-                            font-size: 28px;
-                        }
-
-                        .data-display.speed-only .speed-value {
-                            font-size: 40px;
-                        }
-
-                        .g-force-circle {
-                            width: 100px;
-                            height: 100px;
-                        }
-
-                        .g-force-labels {
-                            width: 100px;
-                        }
+                    
+                    .status.connected {
+                        background-color: #28a745;
                     }
                 </style>
             </head>
             <body>
-                <div class="data-display">
-                    <div class="status-dot offline" id="statusDot"></div>
-
+                <div class="overlay">
+                    <div class="status" id="status"></div>
+                    
                     <div class="speed-section">
-                        <div class="speed-value" id="speedValue">--</div>
-                        <div class="speed-label">km/h</div>
+                        <div class="speed-value" id="speed">--</div>
+                        <div class="speed-unit">km/h</div>
                     </div>
-
-                    <div class="g-force-section">
-                        <div class="g-force-circle">
-                            <div class="g-force-crosshairs"></div>
-                            <div class="g-force-dot" id="gForceDot"></div>
-                        </div>
-                        <div class="g-force-labels">
-                            <span>-2g</span>
-                            <span>0</span>
-                            <span>+2g</span>
-                        </div>
-                        <div class="g-force-max" id="maxGForce">Max: 0.0g</div>
+                    
+                    <div class="gforce-section">
+                        <div class="gforce-crosshair"></div>
+                        <div class="gforce-dot" id="gforceDot"></div>
                     </div>
+                    
+                    ${if (isDemoMode) """
+                    <div style="position: absolute; top: -25px; left: 0; right: 0; text-align: center; color: #ffc107; font-size: 12px; background-color: rgba(0,0,0,0.7); padding: 2px 5px; border-radius: 3px;">
+                        DEMO MODE - No Device Connected
+                    </div>
+                    """ else ""}
                 </div>
-
+                
                 <script>
-                    class SpeedOverlay {
-                        constructor() {
-                            this.currentSpeed = 0;
-                            this.gLateral = 0;
-                            this.gLongitudinal = 0;
-                            this.gVertical = 0;
-                            this.maxGForce = 0;
-
-                            // Server receiver
-                            this.isReceivingServerData = false;
-                            this.lastServerData = null;
-                            this.pollInterval = null;
-                            this.dataRetentionTimeout = null;
-
-                            // Latency tracking
-                            this.requestStartTime = 0;
-                            this.currentLatency = 0;
-                            this.lastDataTime = 0;
-
-                            // Only use server data - no local GPS
-                            this.initServerReceiver();
+                    // Get DOM elements
+                    const speedElement = document.getElementById('speed');
+                    const gforceDot = document.getElementById('gforceDot');
+                    const statusElement = document.getElementById('status');
+                    
+                    // Variables
+                    let maxGForce = 2.0; // Maximum G-force to display (circle edge)
+                    
+                    // Function to update the display with new data
+                    function updateDisplay(data) {
+                        if (!data) return;
+                        
+                        // Update speed
+                        if ('speed' in data) {
+                            speedElement.textContent = Math.round(data.speed);
                         }
-
-                        getGForceClass(value) {
-                            if (value > 1.5) return ' extreme';
-                            if (value > 0.8) return ' high';
-                            return '';
-                        }
-
-                        async initServerReceiver() {
-                            console.log('Initializing server GPS receiver...');
-
-                            // Start polling for GPS data from server
-                            this.startPolling();
-
-                            // Initially offline
-                            this.updateStatusDot('offline');
-                        }
-
-                        startPolling() {
-                            // Poll server for GPS data every 200ms (5Hz)
-                            this.pollInterval = setInterval(async () => {
-                                this.requestStartTime = Date.now();
-
-                                try {
-                                    const response = await fetch('/api/data');
-                                    const responseTime = Date.now();
-                                    this.currentLatency = responseTime - this.requestStartTime;
-
-                                    if (response.ok) {
-                                        const data = await response.json();
-                                        if (data) {
-                                            // Map Racebox data to our expected format
-                                            const gpsData = {
-                                                speed: data.speed,
-                                                gLateral: data.gForceX,
-                                                gLongitudinal: data.gForceY,
-                                                gVertical: data.gForceZ
-                                            };
-                                            
-                                            this.handleServerData(gpsData);
-                                            this.lastDataTime = Date.now();
-
-                                            if (!this.isReceivingServerData) {
-                                                console.log('Started receiving server GPS data');
-                                                this.isReceivingServerData = true;
-                                            }
-
-                                            // Update status based on latency
-                                            if (this.currentLatency > 250) {
-                                                this.updateStatusDot('high-latency');
-                                            } else {
-                                                this.updateStatusDot('good');
-                                            }
-
-                                            // Clear any existing data retention timeout
-                                            if (this.dataRetentionTimeout) {
-                                                clearTimeout(this.dataRetentionTimeout);
-                                                this.dataRetentionTimeout = null;
-                                            }
-
-                                        } else {
-                                            // No data available
-                                            this.handleNoData();
-                                        }
-                                    } else {
-                                        throw new Error('Server error');
-                                    }
-                                } catch (error) {
-                                    // Server unavailable
-                                    this.handleNoData();
-                                }
-                            }, 200);
-                        }
-
-                        handleNoData() {
-                            if (this.isReceivingServerData) {
-                                console.log('No server GPS data available');
-                                this.isReceivingServerData = false;
-
-                                // Start data retention timer (5 seconds)
-                                this.dataRetentionTimeout = setTimeout(() => {
-                                    // Only clear data if speed is not 0
-                                    if (this.currentSpeed !== 0) {
-                                        this.fallbackToNoData();
-                                    }
-                                }, 5000);
-
-                                this.updateStatusDot('offline');
-                            }
-                        }
-
-                        updateStatusDot(status) {
-                            const statusDot = document.getElementById('statusDot');
-                            statusDot.className = `status-dot ${status}`;
-                        }
-
-                        handleServerData(gpsData) {
-                            // Update display based on what data is available
-                            const hasSpeed = gpsData.hasOwnProperty('speed');
-                            const hasGForce = gpsData.hasOwnProperty('gLateral') && gpsData.hasOwnProperty('gLongitudinal');
-
-                            // Update speed if available
-                            if (hasSpeed) {
-                                this.currentSpeed = gpsData.speed || 0;
-                                document.getElementById('speedValue').textContent = Math.round(this.currentSpeed);
-                            }
-
-                            // Update G-force if available
-                            if (hasGForce) {
-                                this.gLateral = gpsData.gLateral || 0;
-                                this.gLongitudinal = gpsData.gLongitudinal || 0;
-                                this.gVertical = gpsData.gVertical || 0;
-                            }
-
-                            // Update display layout based on available data
-                            this.updateDisplayLayout({
-                                showSpeed: hasSpeed,
-                                showGForce: hasGForce
-                            });
-
-                            // Update G-force display if we have G-force data
-                            if (hasGForce) {
-                                this.updateGForceDisplayFromServer();
-                            }
-
-                            // Store last received data
-                            this.lastServerData = {
-                                ...gpsData,
-                                receivedAt: Date.now()
-                            };
-
-                            console.log(`Server data: Speed=${hasSpeed ? this.currentSpeed.toFixed(1) + 'km/h' : 'N/A'}, G-force=${hasGForce ? this.gLateral.toFixed(2) + '/' + this.gLongitudinal.toFixed(2) : 'N/A'}`);
-                        }
-
-                        updateGForceDisplayFromServer() {
-                            const dot = document.getElementById('gForceDot');
-                            const radius = 66;
-
-                            // Use server G-force data directly (already processed by sender)
-                            const finalLateral = this.gLateral;
-                            const finalLongitudinal = this.gLongitudinal;
-
-                            // When stationary (speed = 0), keep dot centered
-                            if (this.currentSpeed === 0) {
-                                dot.style.left = '50%';
-                                dot.style.top = '50%';
-                                dot.className = 'g-force-dot';
-                                return;
-                            }
-
-                            // Calculate dot position
-                            const maxG = 2.0;
-                            const x = Math.max(-maxG, Math.min(maxG, finalLateral)) / maxG * radius;
-                            const y = Math.max(-maxG, Math.min(maxG, -finalLongitudinal)) / maxG * radius;
-
-                            // Position dot
-                            dot.style.left = `${50 + (x / radius) * 50}%`;
-                            dot.style.top = `${50 + (y / radius) * 50}%`;
-
-                            // Calculate total G-force
-                            const totalG = Math.sqrt(finalLateral * finalLateral + finalLongitudinal * finalLongitudinal);
-
-                            // Update max G-force
-                            if (totalG > this.maxGForce) {
-                                this.maxGForce = totalG;
-                                document.getElementById('maxGForce').textContent = `Max: ${this.maxGForce.toFixed(1)}g`;
-                            }
-
-                            // Color dot based on G-force intensity
-                            dot.className = 'g-force-dot' + this.getGForceClass(totalG);
-                        }
-
-                        fallbackToNoData() {
-                            console.log('No server data available');
-                            this.isReceivingServerData = false;
-
-                            // Show "No Data" state
-                            document.getElementById('speedValue').textContent = '--';
-
-                            // Center the G-force dot
-                            const dot = document.getElementById('gForceDot');
-                            dot.style.left = '50%';
-                            dot.style.top = '50%';
-                            dot.className = 'g-force-dot';
-                        }
-
-                        updateDisplayLayout(displaySettings) {
-                            const dataDisplay = document.querySelector('.data-display');
-                            const speedSection = document.querySelector('.speed-section');
-                            const gForceSection = document.querySelector('.g-force-section');
-
-                            const showSpeed = displaySettings.showSpeed;
-                            const showGForce = displaySettings.showGForce;
-
-                            // Remove existing layout classes
-                            dataDisplay.classList.remove('speed-only', 'gforce-only', 'minimal');
-
-                            if (showSpeed && showGForce) {
-                                // Both visible - default layout
-                                speedSection.style.display = 'flex';
-                                gForceSection.style.display = 'flex';
-                                dataDisplay.style.gap = '24px';
-                            } else if (showSpeed && !showGForce) {
-                                // Speed only - larger speed display
-                                speedSection.style.display = 'flex';
-                                gForceSection.style.display = 'none';
-                                dataDisplay.classList.add('speed-only');
-                                dataDisplay.style.gap = '0';
-                            } else if (!showSpeed && showGForce) {
-                                // G-Force only - centered G-Force
-                                speedSection.style.display = 'none';
-                                gForceSection.style.display = 'flex';
-                                dataDisplay.classList.add('gforce-only');
-                                dataDisplay.style.gap = '0';
+                        
+                        // Update G-force dot position
+                        if ('gForceX' in data && 'gForceY' in data) {
+                            // Calculate position (center is 50%, 50%)
+                            const xPercent = 50 + (data.gForceX / maxGForce * 50);
+                            const yPercent = 50 - (data.gForceY / maxGForce * 50); // Inverted Y-axis
+                            
+                            // Set dot position
+                            gforceDot.style.left = xPercent + '%';
+                            gforceDot.style.top = yPercent + '%';
+                            
+                            // Change dot color based on G-force intensity
+                            const totalG = Math.sqrt(data.gForceX * data.gForceX + data.gForceY * data.gForceY);
+                            if (totalG > 1.5) {
+                                gforceDot.style.backgroundColor = '#ef4444'; // Red for extreme
+                            } else if (totalG > 0.8) {
+                                gforceDot.style.backgroundColor = '#f59e0b'; // Orange for high
                             } else {
-                                // Neither visible - minimal mode
-                                speedSection.style.display = 'none';
-                                gForceSection.style.display = 'none';
-                                dataDisplay.classList.add('minimal');
+                                gforceDot.style.backgroundColor = '#22c55e'; // Green for normal
                             }
-
-                            console.log(`Display updated: Speed=${showSpeed}, G-Force=${showGForce}`);
                         }
+                        
+                        // Show connected status
+                        statusElement.classList.add('connected');
                     }
-
-                    // Initialize speed overlay when page loads
-                    document.addEventListener('DOMContentLoaded', () => {
-                        new SpeedOverlay();
-                    });
+                    
+                    // Function to fetch data from the server
+                    function fetchData() {
+                        fetch('/api/data')
+                            .then(response => {
+                                if (!response.ok) {
+                                    throw new Error('Network response was not ok');
+                                }
+                                return response.json();
+                            })
+                            .then(data => {
+                                updateDisplay(data);
+                            })
+                            .catch(error => {
+                                console.error('Error fetching data:', error);
+                                statusElement.classList.remove('connected');
+                            });
+                    }
+                    
+                    // Fetch data every 200ms (5 times per second)
+                    setInterval(fetchData, 200);
+                    
+                    // Initial fetch
+                    fetchData();
                 </script>
             </body>
             </html>
         """.trimIndent()
         
         return newFixedLengthResponse(Response.Status.OK, MIME_HTML, html)
-    }
-    
-    /**
-     * Serve the G-Force wheel JavaScript - not needed anymore as it's included in the HTML
-     */
-    private fun serveGForceWheel(): Response {
-        return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_HTML, "<h1>404 Not Found</h1>")
     }
     
     /**

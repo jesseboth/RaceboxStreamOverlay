@@ -48,7 +48,9 @@ class RaceboxService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
     
     // Bluetooth manager
-    private lateinit var bluetoothManager: BluetoothManager
+    private lateinit var _bluetoothManager: BluetoothManager
+    val bluetoothManager: BluetoothManager
+        get() = _bluetoothManager
     
     // HTTP server
     private var httpServer: HttpServer? = null
@@ -69,27 +71,62 @@ class RaceboxService : Service() {
         super.onCreate()
         Log.d(TAG, "Service created")
         
-        // Initialize Bluetooth manager
-        bluetoothManager = BluetoothManager(this)
-        
-        // Collect connection status
-        serviceScope.launch {
-            bluetoothManager.connectionStatus.collectLatest { status ->
-                _serviceStatus.value = _serviceStatus.value.copy(
-                    connectionStatus = status,
-                    errorMessage = if (status == ConnectionStatus.ERROR) "Connection error" else null
-                )
-                
-                // Update notification
-                updateNotification()
+        try {
+            // Initialize Bluetooth manager
+            try {
+                _bluetoothManager = BluetoothManager(this)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error initializing Bluetooth manager: ${e.message}")
+                e.printStackTrace()
             }
-        }
-        
-        // Collect Racebox data
-        serviceScope.launch {
-            bluetoothManager.raceboxData.collectLatest { data ->
-                _raceboxData.value = data
+            
+            // Collect connection status
+            serviceScope.launch {
+                try {
+                    bluetoothManager.connectionStatus.collectLatest { status ->
+                        try {
+                            _serviceStatus.value = _serviceStatus.value.copy(
+                                connectionStatus = status,
+                                errorMessage = if (status == ConnectionStatus.ERROR) "Connection error" else null
+                            )
+                            
+                            // Update notification
+                            updateNotification()
+                            
+                            // Restart HTTP server when connection status changes to update demo mode
+                            if (httpServer != null && _serviceStatus.value.isRunning) {
+                                startHttpServer()
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error processing connection status: ${e.message}")
+                            e.printStackTrace()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error collecting connection status: ${e.message}")
+                    e.printStackTrace()
+                }
             }
+            
+            // Collect Racebox data
+            serviceScope.launch {
+                try {
+                    bluetoothManager.raceboxData.collectLatest { data ->
+                        try {
+                            _raceboxData.value = data
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error updating Racebox data: ${e.message}")
+                            e.printStackTrace()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error collecting Racebox data: ${e.message}")
+                    e.printStackTrace()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in onCreate: ${e.message}")
+            e.printStackTrace()
         }
     }
     
@@ -99,22 +136,88 @@ class RaceboxService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "Service started")
         
-        // Create notification channel
-        createNotificationChannel()
-        
-        // Start as a foreground service with notification
-        startForeground(NOTIFICATION_ID, createNotification())
-        
-        // Start HTTP server
-        startHttpServer()
-        
-        // Update service status
-        _serviceStatus.value = _serviceStatus.value.copy(
-            isRunning = true,
-            serverPort = serverPort
-        )
+        try {
+            // Create notification channel
+            try {
+                createNotificationChannel()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error creating notification channel: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Start as a foreground service with notification
+            try {
+                startForeground(NOTIFICATION_ID, createNotification())
+            } catch (e: Exception) {
+                Log.e(TAG, "Error starting foreground service: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Start HTTP server
+            try {
+                startHttpServer()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error starting HTTP server from onStartCommand: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Start demo mode if no device is connected
+            try {
+                startDemoModeIfNeeded()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error starting demo mode from onStartCommand: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Update service status
+            try {
+                _serviceStatus.value = _serviceStatus.value.copy(
+                    isRunning = true,
+                    serverPort = serverPort
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Error updating service status: ${e.message}")
+                e.printStackTrace()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in onStartCommand: ${e.message}")
+            e.printStackTrace()
+        }
         
         return START_STICKY
+    }
+    
+    /**
+     * Start demo mode if no device is connected
+     */
+    private fun startDemoModeIfNeeded() {
+        try {
+            if (!bluetoothManager.isDeviceConnected()) {
+                Log.i(TAG, "No device connected, starting demo mode")
+                
+                // Update service status to show demo mode
+                _serviceStatus.value = _serviceStatus.value.copy(
+                    connectionStatus = ConnectionStatus.DISCONNECTED,
+                    errorMessage = "Running in demo mode - no device connected"
+                )
+                
+                // Start demo mode in a coroutine
+                serviceScope.launch {
+                    try {
+                        bluetoothManager.startDemoMode()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error starting demo mode: ${e.message}")
+                        e.printStackTrace()
+                    }
+                }
+                
+                // Update notification
+                updateNotification()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in startDemoModeIfNeeded: ${e.message}")
+            e.printStackTrace()
+        }
     }
     
     /**
@@ -131,27 +234,71 @@ class RaceboxService : Service() {
         super.onDestroy()
         Log.d(TAG, "Service destroyed")
         
-        // Stop HTTP server
-        stopHttpServer()
-        
-        // Close Bluetooth connection
-        bluetoothManager.closeConnection()
-        
-        // Cancel coroutines
-        serviceJob.cancel()
-        
-        // Update service status
-        _serviceStatus.value = _serviceStatus.value.copy(
-            isRunning = false
-        )
+        try {
+            // Stop HTTP server
+            try {
+                stopHttpServer()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error stopping HTTP server in onDestroy: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Stop demo mode if active
+            try {
+                bluetoothManager.stopDemoMode()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error stopping demo mode in onDestroy: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Close Bluetooth connection
+            try {
+                bluetoothManager.closeConnection()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error closing Bluetooth connection in onDestroy: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Cancel coroutines
+            try {
+                serviceJob.cancel()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error canceling coroutines in onDestroy: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Update service status
+            try {
+                _serviceStatus.value = _serviceStatus.value.copy(
+                    isRunning = false
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Error updating service status in onDestroy: ${e.message}")
+                e.printStackTrace()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in onDestroy: ${e.message}")
+            e.printStackTrace()
+        }
     }
     
     /**
      * Connect to a Bluetooth device
      */
     fun connectToDevice(address: String) {
-        serviceScope.launch {
-            bluetoothManager.connectToDevice(address)
+        try {
+            serviceScope.launch {
+                try {
+                    Log.i(TAG, "Connecting to device: $address")
+                    bluetoothManager.connectToDevice(address)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error connecting to device: ${e.message}")
+                    e.printStackTrace()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error launching connect coroutine: ${e.message}")
+            e.printStackTrace()
         }
     }
     
@@ -161,15 +308,60 @@ class RaceboxService : Service() {
     private fun startHttpServer() {
         try {
             // Stop any existing server
-            stopHttpServer()
+            try {
+                stopHttpServer()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error stopping existing HTTP server: ${e.message}")
+                e.printStackTrace()
+            }
             
-            // Create and start a new server
-            httpServer = HttpServer(serverPort, _raceboxData)
-            httpServer?.start()
-            
-            Log.i(TAG, "HTTP server started on port $serverPort")
+            // Create and start a new server with demo mode status
+            try {
+                val isDemoMode = try {
+                    bluetoothManager.isDemoModeActive()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error checking demo mode: ${e.message}")
+                    e.printStackTrace()
+                    false
+                }
+                
+                httpServer = HttpServer(
+                    port = serverPort, 
+                    raceboxDataFlow = _raceboxData,
+                    isDemoMode = isDemoMode
+                )
+                httpServer?.start()
+                
+                // Get the device's IP address for the notification
+                val ipAddress = try {
+                    getDeviceIpAddress()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error getting device IP address: ${e.message}")
+                    e.printStackTrace()
+                    ""
+                }
+                
+                // Update service status with server info
+                _serviceStatus.value = _serviceStatus.value.copy(
+                    serverPort = serverPort,
+                    errorMessage = if (ipAddress.isNotEmpty()) {
+                        "Server URL: http://$ipAddress:$serverPort or http://localhost:$serverPort"
+                    } else {
+                        "Server URL: http://localhost:$serverPort"
+                    }
+                )
+                
+                Log.i(TAG, "HTTP server started on port $serverPort")
+            } catch (e: Exception) {
+                Log.e(TAG, "Error creating or starting HTTP server: ${e.message}")
+                e.printStackTrace()
+                _serviceStatus.value = _serviceStatus.value.copy(
+                    errorMessage = "Failed to start server: ${e.message}"
+                )
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start HTTP server: ${e.message}")
+            Log.e(TAG, "Failed to start HTTP server (outer try/catch): ${e.message}")
+            e.printStackTrace()
             _serviceStatus.value = _serviceStatus.value.copy(
                 errorMessage = "Failed to start server: ${e.message}"
             )
@@ -177,12 +369,59 @@ class RaceboxService : Service() {
     }
     
     /**
+     * Get the device's IP address
+     */
+    private fun getDeviceIpAddress(): String {
+        try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val networkInterface = interfaces.nextElement()
+                
+                // Skip loopback and inactive interfaces
+                if (networkInterface.isLoopback || !networkInterface.isUp) {
+                    continue
+                }
+                
+                val addresses = networkInterface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val address = addresses.nextElement()
+                    
+                    // Skip IPv6 and loopback addresses
+                    if (address.isLoopbackAddress || address is java.net.Inet6Address) {
+                        continue
+                    }
+                    
+                    return address.hostAddress
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting device IP address: ${e.message}")
+        }
+        
+        return ""
+    }
+    
+    /**
      * Stop the HTTP server
      */
     private fun stopHttpServer() {
-        httpServer?.stop()
-        httpServer = null
-        Log.i(TAG, "HTTP server stopped")
+        try {
+            if (httpServer != null) {
+                try {
+                    httpServer?.stop()
+                    Log.i(TAG, "HTTP server stopped")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error stopping HTTP server: ${e.message}")
+                    e.printStackTrace()
+                } finally {
+                    httpServer = null
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in stopHttpServer: ${e.message}")
+            e.printStackTrace()
+            httpServer = null
+        }
     }
     
     /**
@@ -206,34 +445,60 @@ class RaceboxService : Service() {
      * Create the notification
      */
     private fun createNotification(): Notification {
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-        
-        val status = when (_serviceStatus.value.connectionStatus) {
-            ConnectionStatus.CONNECTED -> "Connected"
-            ConnectionStatus.CONNECTING -> "Connecting..."
-            ConnectionStatus.DISCONNECTED -> "Disconnected"
-            ConnectionStatus.ERROR -> "Error"
+        try {
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            
+            val isDemoMode = try {
+                bluetoothManager.isDemoModeActive()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error checking demo mode in createNotification: ${e.message}")
+                e.printStackTrace()
+                false
+            }
+            
+            val status = when {
+                isDemoMode -> "Demo Mode (No Device)"
+                _serviceStatus.value.connectionStatus == ConnectionStatus.CONNECTED -> "Connected"
+                _serviceStatus.value.connectionStatus == ConnectionStatus.CONNECTING -> "Connecting..."
+                _serviceStatus.value.connectionStatus == ConnectionStatus.DISCONNECTED -> "Disconnected"
+                else -> "Error"
+            }
+            
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("Racebox Parser")
+                .setContentText("Status: $status")
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentIntent(pendingIntent)
+                .build()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error creating notification: ${e.message}")
+            e.printStackTrace()
+            
+            // Return a basic notification as fallback
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("Racebox Parser")
+                .setContentText("Service Running")
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .build()
         }
-        
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Racebox Parser")
-            .setContentText("Status: $status")
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentIntent(pendingIntent)
-            .build()
     }
     
     /**
      * Update the notification
      */
     private fun updateNotification() {
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(NOTIFICATION_ID, createNotification())
+        try {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.notify(NOTIFICATION_ID, createNotification())
+        } catch (e: Exception) {
+            Log.e(TAG, "Error updating notification: ${e.message}")
+            e.printStackTrace()
+        }
     }
     
     /**
