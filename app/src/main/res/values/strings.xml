@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Racebox Parser</string>
+    <string name="start_service">Start Service</string>
+    <string name="stop_service">Stop Service</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_connecting">Connecting...</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_error">Error: %1$s</string>
+    <string name="server_url">Server URL: http://localhost:%1$d</string>
+    <string name="current_speed">Speed: %1$.1f km/h</string>
+    <string name="current_gforce_x">G-Force X: %1$.2f</string>
+    <string name="current_gforce_y">G-Force Y: %1$.2f</string>
+    <string name="current_gforce_z">G-Force Z: %1$.2f</string>
+    <string name="scan_for_devices">Scan for Devices</string>
+    <string name="select_device">Select a Racebox Device</string>
+    <string name="no_devices_found">No Racebox devices found</string>
+    <string name="permission_required">Bluetooth and Location permissions are required</string>
+</resources>
