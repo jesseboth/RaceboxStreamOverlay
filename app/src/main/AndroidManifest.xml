@@ -15,6 +15,14 @@
     <!-- Internet permissions for local server -->
     <uses-permission android:name="android.permission.INTERNET" />
     
+    <!-- Foreground service permissions (required for Android 13+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    
+    <!-- Wake lock permission to prevent services from being killed -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    
     <!-- Feature requirements -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
 
@@ -37,6 +45,11 @@
         
         <service
             android:name=".service.RaceboxService"
+            android:enabled="true"
+            android:exported="false" />
+            
+        <service
+            android:name=".service.WebServerService"
             android:enabled="true"
             android:exported="false" />
     </application>

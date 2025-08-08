@@ -11,7 +11,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,7 +27,11 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.raceboxparser.app.model.ConnectionStatus
 import com.raceboxparser.app.service.RaceboxService
+import com.raceboxparser.app.service.WebServerService
 import com.raceboxparser.app.ui.DeviceAdapter
+import com.raceboxparser.app.util.AppConfig
+import com.raceboxparser.app.util.PermissionHelper
+import com.raceboxparser.app.util.ServiceHelper
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -38,14 +46,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gforceZTextView: TextView
     private lateinit var scanButton: Button
     private lateinit var serviceButton: Button
+    private lateinit var webServerButton: Button
     private lateinit var devicesRecyclerView: RecyclerView
     
     // Device adapter
     private lateinit var deviceAdapter: DeviceAdapter
     
-    // Service connection
+    // Service connections
     private var raceboxService: RaceboxService? = null
-    private var bound = false
+    private var webServerService: WebServerService? = null
+    private var raceboxServiceBound = false
+    private var webServerServiceBound = false
     
     // Bluetooth adapter
     private val bluetoothAdapter: BluetoothAdapter? = BluetoothAdapter.getDefaultAdapter()
@@ -62,12 +73,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
     
-    // Service connection
-    private val serviceConnection = object : ServiceConnection {
+    // Racebox service connection
+    private val raceboxServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as RaceboxService.LocalBinder
             raceboxService = binder.getService()
-            bound = true
+            raceboxServiceBound = true
             
             // Observe service status
             observeServiceStatus()
@@ -78,7 +89,24 @@ class MainActivity : AppCompatActivity() {
         
         override fun onServiceDisconnected(name: ComponentName?) {
             raceboxService = null
-            bound = false
+            raceboxServiceBound = false
+        }
+    }
+    
+    // Web server service connection
+    private val webServerServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as WebServerService.LocalBinder
+            webServerService = binder.getService()
+            webServerServiceBound = true
+            
+            // Observe web server status
+            observeWebServerStatus()
+        }
+        
+        override fun onServiceDisconnected(name: ComponentName?) {
+            webServerService = null
+            webServerServiceBound = false
         }
     }
     
@@ -94,24 +122,75 @@ class MainActivity : AppCompatActivity() {
         
         // Set up button click listeners
         setupClickListeners()
+        
+        // Add debug indicator if in debug mode
+        if (AppConfig.isInDebugMode()) {
+            addDebugModeIndicator()
+        }
+    }
+    
+    /**
+     * Add a visual indicator when running in debug mode
+     */
+    private fun addDebugModeIndicator() {
+        try {
+            // Create a TextView for the debug badge
+            val debugBadge = TextView(this).apply {
+                text = if (AppConfig.AUTO_ENTER_DEMO_MODE) "DEMO MODE" else "DEBUG"
+                setTextColor(ContextCompat.getColor(context, android.R.color.holo_red_light))
+                setBackgroundColor(ContextCompat.getColor(context, android.R.color.black))
+                setPadding(16, 4, 16, 4)
+                textSize = 10f
+                alpha = 0.7f
+            }
+            
+            // Add the debug badge to the root layout
+            val layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                // Position at top-right
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = 24
+                rightMargin = 24
+            }
+            
+            (findViewById<View>(android.R.id.content) as ViewGroup).addView(debugBadge, layoutParams)
+            
+            Log.d("MainActivity", "Added debug mode indicator: ${if (AppConfig.AUTO_ENTER_DEMO_MODE) "DEMO MODE" else "DEBUG"}")
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error adding debug indicator: ${e.message}")
+            e.printStackTrace()
+        }
     }
     
     override fun onStart() {
         super.onStart()
         
-        // Bind to the service
+        // Bind to the Racebox service
         Intent(this, RaceboxService::class.java).also { intent ->
-            bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+            bindService(intent, raceboxServiceConnection, Context.BIND_AUTO_CREATE)
+        }
+        
+        // Bind to the Web Server service
+        Intent(this, WebServerService::class.java).also { intent ->
+            bindService(intent, webServerServiceConnection, Context.BIND_AUTO_CREATE)
         }
     }
     
     override fun onStop() {
         super.onStop()
         
-        // Unbind from the service
-        if (bound) {
-            unbindService(serviceConnection)
-            bound = false
+        // Unbind from the Racebox service
+        if (raceboxServiceBound) {
+            unbindService(raceboxServiceConnection)
+            raceboxServiceBound = false
+        }
+        
+        // Unbind from the Web Server service
+        if (webServerServiceBound) {
+            unbindService(webServerServiceConnection)
+            webServerServiceBound = false
         }
     }
     
@@ -127,6 +206,7 @@ class MainActivity : AppCompatActivity() {
         gforceZTextView = findViewById(R.id.gforceZTextView)
         scanButton = findViewById(R.id.scanButton)
         serviceButton = findViewById(R.id.serviceButton)
+        webServerButton = findViewById(R.id.webServerButton)
         devicesRecyclerView = findViewById(R.id.devicesRecyclerView)
     }
     
@@ -190,6 +270,51 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             }
+            
+            // Web Server button
+            webServerButton.setOnClickListener {
+                Log.d("MainActivity", "Web Server button clicked")
+                try {
+                    // Check if service is bound
+                    if (!webServerServiceBound || webServerService == null) {
+                        Log.w("MainActivity", "WebServerService not bound, starting service directly")
+                        // Start the service directly without checking status
+                        startWebServerService()
+                        Toast.makeText(
+                            this,
+                            "Starting web server...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@setOnClickListener
+                    }
+                    
+                    val isRunning = try {
+                        val running = webServerService?.isRunning?.value == true
+                        Log.d("MainActivity", "Web server is running: $running")
+                        running
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error checking web server status: ${e.message}")
+                        e.printStackTrace()
+                        false
+                    }
+                    
+                    if (isRunning) {
+                        Log.d("MainActivity", "Stopping web server")
+                        stopWebServerService()
+                    } else {
+                        Log.d("MainActivity", "Starting web server")
+                        startWebServerService()
+                    }
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Error in web server button click: ${e.message}")
+                    e.printStackTrace()
+                    Toast.makeText(
+                        this,
+                        "Error toggling web server: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         } catch (e: Exception) {
             Log.e("MainActivity", "Error setting up click listeners: ${e.message}")
             e.printStackTrace()
@@ -239,14 +364,26 @@ class MainActivity : AppCompatActivity() {
                             getString(R.string.start_service)
                         }
                         
-                        // Show toast message when in demo mode
-                        if (isDemoMode && status.isRunning) {
+                        // Show appropriate toast message based on connection status and configuration
+                        if (status.isRunning) {
                             try {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Running in demo mode - no device connected",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                if (isDemoMode) {
+                                    // In demo mode
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Running in demo mode - no device connected",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else if (!AppConfig.AUTO_ENTER_DEMO_MODE && 
+                                          status.connectionStatus == ConnectionStatus.DISCONNECTED &&
+                                          status.errorMessage?.contains("Warning") == true) {
+                                    // Not in demo mode, no device connected, and demo mode disabled
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Warning: No Racebox device connected. Data will not be available.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             } catch (e: Exception) {
                                 Log.e("MainActivity", "Error showing toast: ${e.message}")
                                 e.printStackTrace()
@@ -319,33 +456,56 @@ class MainActivity : AppCompatActivity() {
      * Start the service
      */
     private fun startService() {
-        try {
-            val intent = Intent(this, RaceboxService::class.java)
-            ContextCompat.startForegroundService(this, intent)
-            Log.i("MainActivity", "Service start requested")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error starting service: ${e.message}")
-            e.printStackTrace()
+        // Check if we need notification permission for foreground service
+        if (ServiceHelper.isMissingForegroundServicePermission(this)) {
             Toast.makeText(
                 this,
-                "Error starting service: ${e.message}",
+                "Notification permission is required to start the service",
                 Toast.LENGTH_LONG
             ).show()
+            requestPermissions()
+            return
         }
+
+        // Start the service using the helper
+        ServiceHelper.startServiceSafely(
+            context = this,
+            serviceClass = RaceboxService::class.java,
+            onStarted = {
+                Log.i("MainActivity", "Service start requested")
+                Toast.makeText(
+                    this,
+                    "Starting service...",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onError = { e ->
+                Log.e("MainActivity", "Error starting service: ${e.message}")
+                e.printStackTrace()
+                Toast.makeText(
+                    this,
+                    "Error starting service: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
     }
     
     /**
      * Stop the service
      */
     private fun stopService() {
-        try {
-            val intent = Intent(this, RaceboxService::class.java)
-            stopService(intent)
-            Log.i("MainActivity", "Service stop requested")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error stopping service: ${e.message}")
-            e.printStackTrace()
-        }
+        ServiceHelper.stopServiceSafely(
+            context = this,
+            serviceClass = RaceboxService::class.java,
+            onStopped = {
+                Log.i("MainActivity", "Service stop requested")
+            },
+            onError = { e ->
+                Log.e("MainActivity", "Error stopping service: ${e.message}")
+                e.printStackTrace()
+            }
+        )
     }
     
     /**
@@ -384,6 +544,107 @@ class MainActivity : AppCompatActivity() {
             permissions.add(Manifest.permission.BLUETOOTH_ADMIN)
         }
         
+        // Add notification permission for Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        
         return permissions
+    }
+    
+    /**
+     * Observe web server status
+     */
+    private fun observeWebServerStatus() {
+        lifecycleScope.launch {
+            try {
+                webServerService?.isRunning?.collectLatest { isRunning ->
+                    try {
+                        // Update web server button
+                        webServerButton.text = if (isRunning) {
+                            getString(R.string.stop_web_server)
+                        } else {
+                            getString(R.string.start_web_server)
+                        }
+                        
+                        // Show toast message when web server is started
+                        if (isRunning) {
+                            try {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Web server started - use http://localhost:8080 in your streaming app",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } catch (e: Exception) {
+                                Log.e("MainActivity", "Error showing toast: ${e.message}")
+                                e.printStackTrace()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error processing web server status: ${e.message}")
+                        e.printStackTrace()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Error collecting web server status: ${e.message}")
+                e.printStackTrace()
+            }
+        }
+    }
+    
+    /**
+     * Start the web server service
+     */
+    private fun startWebServerService() {
+        // Check if we need notification permission for foreground service
+        if (ServiceHelper.isMissingForegroundServicePermission(this)) {
+            Toast.makeText(
+                this,
+                "Notification permission is required to start the web server",
+                Toast.LENGTH_LONG
+            ).show()
+            requestPermissions()
+            return
+        }
+
+        // Start the service using the helper
+        ServiceHelper.startServiceSafely(
+            context = this,
+            serviceClass = WebServerService::class.java,
+            onStarted = {
+                Log.i("MainActivity", "Web server service start requested")
+                Toast.makeText(
+                    this,
+                    "Starting web server...",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onError = { e ->
+                Log.e("MainActivity", "Error starting web server service: ${e.message}")
+                e.printStackTrace()
+                Toast.makeText(
+                    this,
+                    "Error starting web server: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
+    }
+    
+    /**
+     * Stop the web server service
+     */
+    private fun stopWebServerService() {
+        ServiceHelper.stopServiceSafely(
+            context = this,
+            serviceClass = WebServerService::class.java,
+            onStopped = {
+                Log.i("MainActivity", "Web server service stop requested")
+            },
+            onError = { e ->
+                Log.e("MainActivity", "Error stopping web server service: ${e.message}")
+                e.printStackTrace()
+            }
+        )
     }
 }

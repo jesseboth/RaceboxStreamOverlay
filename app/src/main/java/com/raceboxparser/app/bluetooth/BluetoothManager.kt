@@ -8,6 +8,7 @@ import android.util.Log
 import com.raceboxparser.app.model.BluetoothDeviceInfo
 import com.raceboxparser.app.model.ConnectionStatus
 import com.raceboxparser.app.model.RaceboxData
+import com.raceboxparser.app.util.ThreadWatchdog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
+import java.util.Timer
+import java.util.TimerTask
 import java.util.UUID
 
 /**
@@ -55,6 +58,9 @@ class BluetoothManager(private val context: Context) {
     
     // Flag to control the demo mode
     private var isDemoMode = false
+    
+    // Timer for demo mode
+    private var demoTimer: Timer? = null
     
     /**
      * Check if Bluetooth is available and enabled
@@ -209,20 +215,79 @@ class BluetoothManager(private val context: Context) {
     suspend fun startDemoMode() = withContext(Dispatchers.IO) {
         if (isDemoMode) return@withContext
         
-        isDemoMode = true
-        Log.i(TAG, "Starting demo mode")
-        
-        while (isDemoMode) {
-            // Generate and emit dummy data
+        try {
+            isDemoMode = true
+            Log.i(TAG, "Starting demo mode")
+            
+            // Stop any existing timer
+            stopDemoTimer()
+            
+            // Generate initial dummy data
             _raceboxData.value = generateDummyData()
             
-            // Wait for the next update
-            try {
-                kotlinx.coroutines.delay(DEMO_UPDATE_INTERVAL)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in demo mode: ${e.message}")
-                break
+            // Define a restartable demo mode function
+            val startDemoThread = {
+                Thread {
+                    try {
+                        Log.d(TAG, "Demo mode thread started")
+                        // Keep generating data until demo mode is turned off
+                        while (isDemoMode) {
+                            try {
+                                val newData = generateDummyData()
+                                _raceboxData.value = newData
+                                
+                                // Update the watchdog timestamp
+                                ThreadWatchdog.updateThreadTimestamp("DemoModeThread")
+                                
+                                Thread.sleep(DEMO_UPDATE_INTERVAL)
+                            } catch (e: InterruptedException) {
+                                Log.d(TAG, "Demo mode thread interrupted")
+                                break
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Error in demo mode thread: ${e.message}")
+                                e.printStackTrace()
+                            }
+                        }
+                        Log.d(TAG, "Demo mode thread finished")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Critical error in demo mode thread: ${e.message}")
+                        e.printStackTrace()
+                    }
+                }.apply {
+                    // Make this a daemon thread that won't prevent app shutdown
+                    isDaemon = true
+                    name = "DemoModeThread"
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
             }
+            
+            // Start the initial thread
+            startDemoThread()
+            
+            // Register with the watchdog
+            ThreadWatchdog.registerThread("DemoModeThread") {
+                Log.w(TAG, "Demo mode thread died, restarting...")
+                startDemoThread()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in demo mode: ${e.message}")
+            e.printStackTrace()
+            isDemoMode = false
+            stopDemoTimer()
+        }
+    }
+    
+    /**
+     * Stop the demo timer
+     */
+    private fun stopDemoTimer() {
+        try {
+            demoTimer?.cancel()
+            demoTimer = null
+        } catch (e: Exception) {
+            Log.e(TAG, "Error stopping demo timer: ${e.message}")
+            e.printStackTrace()
         }
     }
     
@@ -231,6 +296,11 @@ class BluetoothManager(private val context: Context) {
      */
     fun stopDemoMode() {
         isDemoMode = false
+        stopDemoTimer()
+        
+        // Unregister from watchdog
+        ThreadWatchdog.unregisterThread("DemoModeThread")
+        
         Log.i(TAG, "Stopping demo mode")
     }
     

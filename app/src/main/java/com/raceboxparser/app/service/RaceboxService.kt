@@ -19,6 +19,9 @@ import com.raceboxparser.app.model.ConnectionStatus
 import com.raceboxparser.app.model.RaceboxData
 import com.raceboxparser.app.model.ServiceStatus
 import com.raceboxparser.app.server.HttpServer
+import com.raceboxparser.app.util.AppConfig
+import com.raceboxparser.app.util.ThreadWatchdog
+import com.raceboxparser.app.util.WakeLockManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Background service for maintaining Bluetooth connection and HTTP server
@@ -72,6 +76,9 @@ class RaceboxService : Service() {
         Log.d(TAG, "Service created")
         
         try {
+            // Start the thread watchdog
+            ThreadWatchdog.start()
+            
             // Initialize Bluetooth manager
             try {
                 _bluetoothManager = BluetoothManager(this)
@@ -137,7 +144,7 @@ class RaceboxService : Service() {
         Log.d(TAG, "Service started")
         
         try {
-            // Create notification channel
+            // Create notification channel (lightweight operation, can stay on main thread)
             try {
                 createNotificationChannel()
             } catch (e: Exception) {
@@ -145,7 +152,7 @@ class RaceboxService : Service() {
                 e.printStackTrace()
             }
             
-            // Start as a foreground service with notification
+            // Start as a foreground service with notification (required on main thread)
             try {
                 startForeground(NOTIFICATION_ID, createNotification())
             } catch (e: Exception) {
@@ -153,31 +160,47 @@ class RaceboxService : Service() {
                 e.printStackTrace()
             }
             
-            // Start HTTP server
+            // Acquire a wake lock to prevent the service from being killed
             try {
-                startHttpServer()
+                WakeLockManager.acquireWakeLock(applicationContext, "RaceboxService")
+                Log.d(TAG, "Wake lock acquired for service")
             } catch (e: Exception) {
-                Log.e(TAG, "Error starting HTTP server from onStartCommand: ${e.message}")
+                Log.e(TAG, "Error acquiring wake lock: ${e.message}")
                 e.printStackTrace()
             }
             
-            // Start demo mode if no device is connected
-            try {
-                startDemoModeIfNeeded()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error starting demo mode from onStartCommand: ${e.message}")
-                e.printStackTrace()
-            }
+            // Set service as running immediately so UI can update
+            _serviceStatus.value = _serviceStatus.value.copy(
+                isRunning = true,
+                serverPort = serverPort
+            )
             
-            // Update service status
-            try {
-                _serviceStatus.value = _serviceStatus.value.copy(
-                    isRunning = true,
-                    serverPort = serverPort
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "Error updating service status: ${e.message}")
-                e.printStackTrace()
+            // Move all heavy operations to background thread
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    Log.d(TAG, "Starting background setup tasks")
+                    
+                    // Start HTTP server
+                    try {
+                        startHttpServer()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error starting HTTP server: ${e.message}")
+                        e.printStackTrace()
+                    }
+                    
+                    // Start demo mode if no device is connected
+                    try {
+                        startDemoModeIfNeeded()
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error starting demo mode: ${e.message}")
+                        e.printStackTrace()
+                    }
+                    
+                    Log.d(TAG, "Background setup tasks completed")
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error in background setup tasks: ${e.message}")
+                    e.printStackTrace()
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in onStartCommand: ${e.message}")
@@ -188,30 +211,42 @@ class RaceboxService : Service() {
     }
     
     /**
-     * Start demo mode if no device is connected
+     * Start demo mode if no device is connected, based on app configuration
      */
     private fun startDemoModeIfNeeded() {
         try {
             if (!bluetoothManager.isDeviceConnected()) {
-                Log.i(TAG, "No device connected, starting demo mode")
-                
-                // Update service status to show demo mode
-                _serviceStatus.value = _serviceStatus.value.copy(
-                    connectionStatus = ConnectionStatus.DISCONNECTED,
-                    errorMessage = "Running in demo mode - no device connected"
-                )
-                
-                // Start demo mode in a coroutine
-                serviceScope.launch {
-                    try {
-                        bluetoothManager.startDemoMode()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error starting demo mode: ${e.message}")
-                        e.printStackTrace()
+                if (AppConfig.AUTO_ENTER_DEMO_MODE) {
+                    // Enter demo mode automatically
+                    Log.i(TAG, "No device connected, starting demo mode (AUTO_ENTER_DEMO_MODE=true)")
+                    
+                    // Update service status to show demo mode
+                    _serviceStatus.value = _serviceStatus.value.copy(
+                        connectionStatus = ConnectionStatus.DISCONNECTED,
+                        errorMessage = "Running in demo mode - no device connected"
+                    )
+                    
+                    // Start demo mode in a coroutine with a timeout
+                    serviceScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                bluetoothManager.startDemoMode()
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error starting demo mode: ${e.message}")
+                            e.printStackTrace()
+                        }
                     }
+                } else {
+                    // Just show a warning - demo mode is disabled by configuration
+                    Log.w(TAG, "No device connected, demo mode disabled (AUTO_ENTER_DEMO_MODE=false)")
+                    _serviceStatus.value = _serviceStatus.value.copy(
+                        connectionStatus = ConnectionStatus.DISCONNECTED,
+                        errorMessage = "Warning: No Racebox device connected - data unavailable"
+                    )
                 }
                 
-                // Update notification
+                // Update notification in both cases
                 updateNotification()
             }
         } catch (e: Exception) {
@@ -235,6 +270,24 @@ class RaceboxService : Service() {
         Log.d(TAG, "Service destroyed")
         
         try {
+            // Release wake lock
+            try {
+                WakeLockManager.releaseWakeLock("RaceboxService")
+                Log.d(TAG, "Wake lock released for service")
+            } catch (e: Exception) {
+                Log.e(TAG, "Error releasing wake lock: ${e.message}")
+                e.printStackTrace()
+            }
+            
+            // Stop the watchdog
+            try {
+                ThreadWatchdog.stop()
+                Log.d(TAG, "Thread watchdog stopped")
+            } catch (e: Exception) {
+                Log.e(TAG, "Error stopping thread watchdog: ${e.message}")
+                e.printStackTrace()
+            }
+            
             // Stop HTTP server
             try {
                 stopHttpServer()
